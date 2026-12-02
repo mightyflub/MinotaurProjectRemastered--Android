@@ -51,7 +51,13 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk@3.5.4 --locked
 
-      - name: Cache Boost, CMake, Gradle and the NDK
+      - name: Install the Android NDK
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_DIR=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > engine/android/local.properties
+
+      - name: Cache Boost, CMake and Gradle
         id: cache-tools
         uses: actions/cache@v4
         with:
@@ -59,10 +65,9 @@ jobs:
             engine/vendor/boost
             tools/cmake
             tools/gradle
-            tools/android-ndk
-          key: tools-boost_1_81_0-cmake_3_31_6-gradle_8_11_1-ndk_r25c
+          key: tools-boost_1_81_0-cmake_3_31_6-gradle_8_11_1
 
-      - name: Download Boost, CMake, Gradle and the NDK
+      - name: Download Boost, CMake and Gradle
         if: steps.cache-tools.outputs.cache-hit != 'true'
         run: |
           mkdir -p tools
@@ -72,15 +77,7 @@ jobs:
           tar xzf cmake.tar.gz -C tools && mv tools/cmake-3.31.6-linux-x86_64 tools/cmake
           curl -sSL -o gradle.zip "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
           7z -otools x gradle.zip > /dev/null && mv tools/gradle-8.11.1 tools/gradle
-          curl -sSL -o ndk.zip "https://dl.google.com/android/repository/android-ndk-r25c-linux.zip"
-          7z -otools -snld x ndk.zip > /dev/null && mv tools/android-ndk-r25c tools/android-ndk
-          rm -f boost.7z cmake.tar.gz gradle.zip ndk.zip
-
-      - name: Link the NDK into the Android SDK
-        run: |
-          mkdir -p "$ANDROID_SDK_ROOT/ndk"
-          ln -sfn "$PWD/tools/android-ndk" "$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > engine/android/local.properties
+          rm -f boost.7z cmake.tar.gz gradle.zip
 
       - name: Work out the version
         run: |
@@ -111,9 +108,9 @@ jobs:
           MPR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           MPR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           MPR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_NDK_ROOT: ${{ github.workspace }}/tools/android-ndk
-          ANDROID_NDK_HOME: ${{ github.workspace }}/tools/android-ndk
-          ANDROID_NDK: ${{ github.workspace }}/tools/android-ndk
+          ANDROID_NDK_ROOT: ${{ env.NDK_DIR }}
+          ANDROID_NDK_HOME: ${{ env.NDK_DIR }}
+          ANDROID_NDK: ${{ env.NDK_DIR }}
           CMAKE: ${{ github.workspace }}/tools/cmake/bin/cmake
         run: ../../tools/gradle/bin/gradle --no-daemon assembleRelease bundleRelease
 
