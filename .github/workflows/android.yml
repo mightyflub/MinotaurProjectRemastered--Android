@@ -15,10 +15,14 @@ name: Android build
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   VERSION_CODE_BASE: 1000
@@ -101,6 +105,11 @@ jobs:
           else
             echo "::warning::No signing secrets here (e.g. a pull request from a fork): building with the debug key."
           fi
+
+      # sdl2-sys copies libSDL2.so into target/<triple>/release/deps from its
+      # build script, but current Cargo hasn't made that folder yet by then.
+      - name: Make Cargo's deps folder
+        run: mkdir -p engine/target/aarch64-linux-android/release/deps
 
       - name: Build APK and AAB
         working-directory: engine/android
