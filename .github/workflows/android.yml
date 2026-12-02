@@ -48,9 +48,13 @@ jobs:
       - name: Rust toolchain for AArch64 Android
         run: rustup target add aarch64-linux-android
 
+      # Only the Cargo registry and git checkouts are cached, not target/:
+      # with a cached target/, sdl2-sys's build script doesn't rerun, so the
+      # libSDL2.so it copies into target/ (which rust-cache prunes) goes missing.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine -> target
+          cache-targets: false
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk@3.5.4 --locked
