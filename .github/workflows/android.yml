@@ -1,0 +1,179 @@
+name: Android build
+
+# Builds a signed release APK (for sideloading) and AAB on every push.
+# A tag like v1.4.0-android.1 also publishes both to GitHub Releases.
+#
+# Signing uses these repository secrets:
+#   ANDROID_KEYSTORE_BASE64   the release .jks, base64 encoded
+#   ANDROID_KEYSTORE_PASSWORD
+#   ANDROID_KEY_ALIAS
+#   ANDROID_KEY_PASSWORD
+#
+# versionCode is 1000 + this workflow's run number, so every build installs
+# over the previous one. Renaming this file resets the run number, so if you
+# ever do, raise VERSION_CODE_BASE above the last released versionCode.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VERSION_CODE_BASE: 1000
+  NDK_VERSION: 25.2.9519653
+  # The games come from the Windows release, which builds each one into its
+  # exe. Pinned by checksum so a changed download can't slip in.
+  GAMES_RELEASE_URL: https://github.com/jedeyesniv-art/MinotaurProjectRemastered/releases/download/v1.4/MinotaurProjectRemastered-1.4.zip
+  GAMES_RELEASE_SHA256: 5b6d09fee621c0c3e72dd1e9992c09f1ce6a387e1f4c3b36aca33dd8dd2f7777
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out (with the engine and its submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Rust toolchain for AArch64 Android
+        run: rustup target add aarch64-linux-android
+
+      # Only the Cargo registry and git checkouts are cached, not target/:
+      # with a cached target/, sdl2-sys's build script doesn't rerun, so the
+      # libSDL2.so it copies into target/ (which rust-cache prunes) goes missing.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine -> target
+          cache-targets: false
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk@3.5.4 --locked
+
+      - name: Install the Android NDK
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "NDK_DIR=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > engine/android/local.properties
+
+      - name: Cache Boost, CMake and Gradle
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            engine/vendor/boost
+            tools/cmake
+            tools/gradle
+          key: tools-boost_1_81_0-cmake_3_31_6-gradle_8_11_1
+
+      - name: Download Boost, CMake and Gradle
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p tools
+          curl -sSL -o boost.7z "https://archives.boost.io/release/1.81.0/source/boost_1_81_0.7z"
+          7z -oengine/vendor x boost.7z > /dev/null && mv engine/vendor/boost_1_81_0 engine/vendor/boost
+          curl -sSL -o cmake.tar.gz "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz"
+          tar xzf cmake.tar.gz -C tools && mv tools/cmake-3.31.6-linux-x86_64 tools/cmake
+          curl -sSL -o gradle.zip "https://services.gradle.org/distributions/gradle-8.11.1-bin.zip"
+          7z -otools x gradle.zip > /dev/null && mv tools/gradle-8.11.1 tools/gradle
+          rm -f boost.7z cmake.tar.gz gradle.zip
+
+      - name: Work out the version
+        run: |
+          echo "MPR_VERSION_CODE=$((VERSION_CODE_BASE + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "MPR_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "MPR_VERSION_NAME=1.4-dev.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          fi
+
+      - name: Decode the release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "$KEYSTORE_BASE64" ]]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "MPR_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" || "$GITHUB_REF_NAME" == "main" ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not set; refusing to make a debug-signed release build."
+            exit 1
+          else
+            echo "::warning::No signing secrets here (e.g. a pull request from a fork): building with the debug key."
+          fi
+
+      - name: Cache the games
+        id: cache-games
+        uses: actions/cache@v4
+        with:
+          path: games-assets
+          key: games-${{ env.GAMES_RELEASE_SHA256 }}
+
+      - name: Extract the games from the Windows release
+        if: steps.cache-games.outputs.cache-hit != 'true'
+        run: |
+          curl -sSL -o mpr-windows.zip "$GAMES_RELEASE_URL"
+          echo "$GAMES_RELEASE_SHA256  mpr-windows.zip" | sha256sum -c -
+          mkdir -p mpr-windows
+          unzip -q mpr-windows.zip 'Minotaur Project Remastered/MPR HLE Port/*.exe' -d mpr-windows
+          python3 -I tools/extract_games.py games-assets/games "mpr-windows/Minotaur Project Remastered/MPR HLE Port/"*.exe
+          rm -rf mpr-windows mpr-windows.zip
+
+      - name: Check all nine games are there
+        run: |
+          ls -la games-assets/games
+          test "$(ls games-assets/games/*.ipa | wc -l)" -eq 9
+          echo "MPR_GAMES_ASSETS=$PWD/games-assets" >> "$GITHUB_ENV"
+
+      # sdl2-sys copies libSDL2.so into target/<triple>/release/deps from its
+      # build script, but current Cargo hasn't made that folder yet by then.
+      - name: Make Cargo's deps folder
+        run: mkdir -p engine/target/aarch64-linux-android/release/deps
+
+      - name: Build APK and AAB
+        working-directory: engine/android
+        env:
+          MPR_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MPR_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MPR_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_NDK_ROOT: ${{ env.NDK_DIR }}
+          ANDROID_NDK_HOME: ${{ env.NDK_DIR }}
+          ANDROID_NDK: ${{ env.NDK_DIR }}
+          CMAKE: ${{ github.workspace }}/tools/cmake/bin/cmake
+        run: ../../tools/gradle/bin/gradle --no-daemon assembleRelease bundleRelease
+
+      - name: Collect outputs
+        run: |
+          mkdir -p dist
+          name="MinotaurProjectRemastered-$MPR_VERSION_NAME"
+          cp engine/android/app/build/outputs/apk/release/app-release.apk "dist/$name.apk"
+          cp engine/android/app/build/outputs/bundle/release/app-release.aab "dist/$name.aab"
+          if [[ -n "$MPR_KEYSTORE_FILE" ]]; then
+            apksigner="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/ | sort -V | tail -1)apksigner"
+            "$apksigner" verify --print-certs "dist/$name.apk" | grep -i 'certificate DN' || true
+          fi
+          rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MinotaurProjectRemastered-Android-${{ env.MPR_VERSION_NAME }}
+          path: dist/*
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
