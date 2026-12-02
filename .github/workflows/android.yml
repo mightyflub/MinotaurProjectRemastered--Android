@@ -27,6 +27,10 @@ concurrency:
 env:
   VERSION_CODE_BASE: 1000
   NDK_VERSION: 25.2.9519653
+  # The games come from the Windows release, which builds each one into its
+  # exe. Pinned by checksum so a changed download can't slip in.
+  GAMES_RELEASE_URL: https://github.com/jedeyesniv-art/MinotaurProjectRemastered/releases/download/v1.4/MinotaurProjectRemastered-1.4.zip
+  GAMES_RELEASE_SHA256: 5b6d09fee621c0c3e72dd1e9992c09f1ce6a387e1f4c3b36aca33dd8dd2f7777
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -109,6 +113,29 @@ jobs:
           else
             echo "::warning::No signing secrets here (e.g. a pull request from a fork): building with the debug key."
           fi
+
+      - name: Cache the games
+        id: cache-games
+        uses: actions/cache@v4
+        with:
+          path: games-assets
+          key: games-${{ env.GAMES_RELEASE_SHA256 }}
+
+      - name: Extract the games from the Windows release
+        if: steps.cache-games.outputs.cache-hit != 'true'
+        run: |
+          curl -sSL -o mpr-windows.zip "$GAMES_RELEASE_URL"
+          echo "$GAMES_RELEASE_SHA256  mpr-windows.zip" | sha256sum -c -
+          mkdir -p mpr-windows
+          unzip -q mpr-windows.zip 'Minotaur Project Remastered/MPR HLE Port/*.exe' -d mpr-windows
+          python3 -I tools/extract_games.py games-assets/games "mpr-windows/Minotaur Project Remastered/MPR HLE Port/"*.exe
+          rm -rf mpr-windows mpr-windows.zip
+
+      - name: Check all nine games are there
+        run: |
+          ls -la games-assets/games
+          test "$(ls games-assets/games/*.ipa | wc -l)" -eq 9
+          echo "MPR_GAMES_ASSETS=$PWD/games-assets" >> "$GITHUB_ENV"
 
       # sdl2-sys copies libSDL2.so into target/<triple>/release/deps from its
       # build script, but current Cargo hasn't made that folder yet by then.
