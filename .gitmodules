@@ -1,0 +1,4 @@
+[submodule "engine"]
+	path = engine
+	url = https://github.com/mightyflub/MinotaurProjectRemastered-touchHLE.git
+	branch = android
